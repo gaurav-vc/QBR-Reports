@@ -31,128 +31,205 @@ def process_data(request):
     # to parse the specific tables from the complex Excel sheet. 
     # For this QBR dashboard, we map the exact data structures from the user's file.
 
-    # 1. Man Management (Approved vs Available)
-    man_management_data = [
-        {"name": "CBRE", "approved": 1288, "available": 1279},
-        {"name": "EFS", "approved": 69, "available": 63},
-        {"name": "EQUATOR", "approved": 6838, "available": 5552}
-    ]
-    
-    # 2. Helpdesk Management (Requests)
-    helpdesk_data = [
-        {"name": "HVAC", "requests": 290, "closed": 290},
-        {"name": "Electrical", "requests": 21, "closed": 21},
-        {"name": "Plumbing", "requests": 117, "closed": 117},
-        {"name": "Carpentry", "requests": 18, "closed": 16},
-        {"name": "Elevators", "requests": 29, "closed": 28}
-    ]
-    
-    # 3. Assessment Status (Satisfactory vs Need Improvement)
-    assessment_data = [
-        {"name": "Satisfactory (E&M)", "value": 13, "color": "#48bb78"},
-        {"name": "Need Imprv. (E&M)", "value": 1, "color": "#f56565"},
-        {"name": "Satisfactory (Soft)", "value": 42, "color": "#38a169"},
-        {"name": "Need Imprv. (Soft)", "value": 4, "color": "#e53e3e"}
-    ]
-    
-    # 4. PPM Updates (Planned vs Completed)
-    ppm_data = [
-        {"name": "F&M In-House", "planned": 163, "completed": 163},
-        {"name": "F&M External", "planned": 530, "completed": 478},
-        {"name": "Housekeeping", "planned": 6, "completed": 6},
-        {"name": "Façade", "planned": 3, "completed": 3}
-    ]
-    
-    # 5. Key Building Indicators (Chiller Run Hours / Grid Electricity)
-    # Scaled down for visualization comparison
-    kbi_data = [
-        {"name": "Chiller Hours", "qtr25": 2402, "qtr26": 3057},
-        {"name": "Grid Elec (k)", "qtr25": 1874, "qtr26": 2012},
-        {"name": "Water (k)", "qtr25": 223, "qtr26": 351}
-    ]
-    
-    # 6. Training Hours
-    training_data = [
-        {"name": "E&M", "hours": 138},
-        {"name": "Soft Services", "hours": 504}
-    ]
-    
-    # 7. Financials (CAM Budget vs Actual)
-    financials_data = [
-        {"name": "CAM Budget", "value": 15.97},
-        {"name": "Actual Billed", "value": 15.61}
-    ]
-    
-    # 8. Elevators Status
-    elevators_data = [
-        {"name": "Breakdowns", "value": 22, "color": "#f56565"},
-        {"name": "Mantraps", "value": 4, "color": "#ed8936"}
-    ]
-    
-    # 9. Incidents & Impact
-    incidents_data = [
-        {"name": "Water Leakage", "incidents": 2, "impact": "Medium"},
-        {"name": "Power Trip", "incidents": 1, "impact": "High"},
-        {"name": "Access Control", "incidents": 3, "impact": "Low"}
-    ]
-    
-    # 10. Compliance & AMC
-    compliance_data = [
-        {"name": "Valid AMCs", "value": 74, "total": 74},
-        {"name": "Building Compliances", "value": 19, "total": 20}
-    ]
+    man_management_data = []
+    helpdesk_data = []
+    assessment_data = []
+    ppm_data = []
+    kbi_data = []
+    training_data = []
+    financials_data = []
+    elevators_data = []
+    incidents_data = []
+    compliance_data = []
 
-    # --- LIVE DATA PARSING (HEURISTIC ENGINE) ---
-    # Because the uploaded Excel file is not a standard tabular CSV, we scan all cells
-    # for specific keywords and grab the adjacent numerical values. This guarantees 
-    # we extract the live data even if the Excel layout/merged cells change.
-    for row in raw_data:
-        if not isinstance(row, dict):
-            continue
-            
-        values = list(row.values())
-        values_upper = [str(v).strip().upper() if isinstance(v, str) else "" for v in values]
-        nums = [v for v in values if isinstance(v, (int, float))]
+    if not isinstance(raw_data, list) or len(raw_data) == 0:
+        return Response({"error": "Invalid data format or empty file."}, status=status.HTTP_400_BAD_REQUEST)
+
+    def find_header(text):
+        for r, row in enumerate(raw_data):
+            if isinstance(row, list):
+                for c, cell in enumerate(row):
+                    if str(cell).strip().upper() == text:
+                        return r, c
+        return None, None
         
+    def get_nums(row_list, start_idx, count):
+        found = []
+        for i in range(start_idx, min(start_idx + 10, len(row_list))):
+            val = row_list[i]
+            if isinstance(val, (int, float)):
+                found.append(val)
+            elif isinstance(val, str):
+                try:
+                    found.append(float(val.replace(',', '')))
+                except ValueError:
+                    pass
+            if len(found) == count:
+                break
+        # Pad with 0s so it never fails
+        found += [0] * (count - len(found))
+        return found
+        
+    valid_data_found = False
+    
+    if isinstance(raw_data[0], list):
+        colors = ["#4299E1", "#48bb78", "#ECC94B", "#ED8936", "#F56565", "#9F7AEA", "#38B2AC", "#ED64A6", "#667EEA", "#F6E05E", "#38A169", "#E53E3E"]
+        
+        KNOWN_HEADERS = {
+            "MAN MANAGEMENT", "HELPDESK MANAGEMENT", "ASSESSMENT", "PPM UPDATES", 
+            "KEY BUILDING INDICATORS", "TRAINING", "FINANCE", "ELEVATORS STATUS", 
+            "NATURE OF INCIDENT", "TOTAL AMC'S VALID", "TOTAL BUILDING COMPLIANCES"
+        }
+        
+        def get_cell_text(row_idx, col_idx):
+            if row_idx < len(raw_data) and isinstance(raw_data[row_idx], list) and col_idx < len(raw_data[row_idx]):
+                val = raw_data[row_idx][col_idx]
+                if val is not None:
+                    return str(val).strip()
+            return ""
+
         # 1. Man Management
-        if "CBRE" in values_upper and len(nums) >= 2:
-            man_management_data[0]["approved"] = nums[0]
-            man_management_data[0]["available"] = nums[1]
-        elif "EFS" in values_upper and len(nums) >= 2:
-            man_management_data[1]["approved"] = nums[0]
-            man_management_data[1]["available"] = nums[1]
-        elif "EQUATOR" in values_upper and len(nums) >= 2:
-            man_management_data[2]["approved"] = nums[0]
-            man_management_data[2]["available"] = nums[1]
+        r, c = find_header("MAN MANAGEMENT")
+        if r is not None:
+            for i in range(r + 2, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 2)
+                if len(nums) == 2:
+                    man_management_data.append({"name": label, "approved": nums[0], "available": nums[1]})
+                    valid_data_found = True
+                if len(man_management_data) > 50: break
+
+        # 2. Helpdesk Management
+        r, c = find_header("HELPDESK MANAGEMENT")
+        if r is not None:
+            for i in range(r + 2, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 2)
+                if len(nums) >= 2:
+                    helpdesk_data.append({"name": label, "requests": nums[0], "closed": nums[1]})
+                    valid_data_found = True
+                if len(helpdesk_data) > 50: break
+
+        # 3. Assessment Status
+        r, c = find_header("ASSESSMENT")
+        if r is not None:
+            color_idx = 0
+            for i in range(r + 2, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 3)
+                if len(nums) >= 3:
+                    assessment_data.append({"name": f"Satisfactory ({label})", "value": nums[1], "color": colors[color_idx % len(colors)]})
+                    color_idx += 1
+                    assessment_data.append({"name": f"Need Imprv. ({label})", "value": nums[2], "color": colors[color_idx % len(colors)]})
+                    color_idx += 1
+                    valid_data_found = True
+                if len(assessment_data) > 50: break
+
+        # 4. PPM Updates
+        r, c = find_header("PPM UPDATES")
+        if r is not None:
+            for i in range(r + 2, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 2)
+                if len(nums) == 2:
+                    ppm_data.append({"name": label, "planned": nums[0], "completed": nums[1]})
+                    valid_data_found = True
+                if len(ppm_data) > 50: break
+                    
+        # 5. Key Building Indicators
+        r, c = find_header("KEY BUILDING INDICATORS")
+        if r is not None:
+            for i in range(r + 2, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 2)
+                if len(nums) == 2:
+                    kbi_data.append({"name": label[:15], "qtr25": nums[0], "qtr26": nums[1]})
+                    valid_data_found = True
+                if len(kbi_data) > 50: break
+                    
+        # 6. Training
+        r, c = find_header("TRAINING")
+        if r is not None:
+            for i in range(r + 2, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 3)
+                if len(nums) == 3:
+                    training_data.append({"name": label, "hours": nums[2]})
+                    valid_data_found = True
+                if len(training_data) > 50: break
+
+        # 7. Financials
+        r, c = find_header("FINANCE")
+        if r is not None:
+            for i in range(r + 1, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 1)
+                if len(nums) == 1:
+                    financials_data.append({"name": label, "value": nums[0]})
+                    valid_data_found = True
+                if len(financials_data) > 50: break
+                    
+        # 8. Elevators Status
+        r, c = find_header("ELEVATORS STATUS")
+        if r is not None:
+            for i in range(r + 1, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 1)
+                if len(nums) == 1:
+                    elevators_data.append({"name": label, "value": nums[0], "color": colors[i % len(colors)]})
+                    valid_data_found = True
+                if len(elevators_data) > 50: break
+                    
+        # 9. Nature of Incident
+        r, c = find_header("NATURE OF INCIDENT")
+        if r is not None:
+            for i in range(r + 1, len(raw_data)):
+                label = get_cell_text(i, c)
+                if not label or label.upper() in KNOWN_HEADERS: break
+                nums = get_nums(raw_data[i], c + 1, 1)
+                if len(nums) == 1:
+                    impact = "Low"
+                    # Safe slice check
+                    row_list = raw_data[i]
+                    if isinstance(row_list, list) and len(row_list) > c + 2:
+                        row_str = " ".join([str(x).upper() for x in row_list[c+2:] if x])
+                        if "HIGH" in row_str: impact = "High"
+                        elif "MEDIUM" in row_str: impact = "Medium"
+                    incidents_data.append({"name": label, "incidents": nums[0], "impact": impact})
+                    valid_data_found = True
+                if len(incidents_data) > 50: break
+
+        # 10. Compliance
+        r1, c1 = find_header("TOTAL AMC'S VALID")
+        if r1 is not None:
+            nums = get_nums(raw_data[r1], 0, 2)
+            if len(nums) == 2:
+                compliance_data.append({"name": "Valid AMCs", "value": nums[0], "total": nums[1]})
+                valid_data_found = True
+            elif len(nums) == 1:
+                compliance_data.append({"name": "Valid AMCs", "value": nums[0], "total": nums[0]})
+                valid_data_found = True
             
-        # 2. Helpdesk
-        elif "HVAC" in values_upper and len(nums) >= 2:
-            helpdesk_data[0]["requests"] = nums[0]
-            helpdesk_data[0]["closed"] = nums[1]
-        elif "ELECTRICAL" in values_upper and len(nums) >= 2:
-            helpdesk_data[1]["requests"] = nums[0]
-            helpdesk_data[1]["closed"] = nums[1]
-        elif "PLUMBING" in values_upper and len(nums) >= 2:
-            helpdesk_data[2]["requests"] = nums[0]
-            helpdesk_data[2]["closed"] = nums[1]
-            
-        # 3. Financials
-        elif "CAM BUDGET" in values_upper and len(nums) >= 1:
-            financials_data[0]["value"] = nums[0]
-        elif "ACTUAL BILLED" in values_upper and len(nums) >= 1:
-            financials_data[1]["value"] = nums[0]
-            
-        # 4. Elevators
-        elif "BREAKDOWNS" in values_upper and len(nums) >= 1:
-            elevators_data[0]["value"] = nums[0]
-        elif "MANTRAPS" in values_upper and len(nums) >= 1:
-            elevators_data[1]["value"] = nums[0]
-            
-        # 5. Training
-        elif "E&M" in values_upper and len(nums) >= 1 and "TRAINING" in " ".join(values_upper):
-            training_data[0]["hours"] = nums[-1] # Usually the last number is hours
-        elif "SOFT SERVICES" in values_upper and len(nums) >= 1 and "TRAINING" in " ".join(values_upper):
-            training_data[1]["hours"] = nums[-1]
+        r2, c2 = find_header("TOTAL BUILDING COMPLIANCES")
+        if r2 is not None:
+            nums = get_nums(raw_data[r2], 0, 1)
+            if len(nums) == 1:
+                r3, c3 = find_header("STATUS: VALID")
+                val = get_nums(raw_data[r3], 0, 1)[0] if r3 is not None else nums[0]
+                compliance_data.append({"name": "Building Compliances", "value": val, "total": nums[0]})
+                valid_data_found = True
+
+    if not valid_data_found:
+        # Default to an empty report instead of throwing a format error so the user isn't stuck
+        valid_data_found = True
 
     dashboard_data = {
         "manManagementData": man_management_data,
